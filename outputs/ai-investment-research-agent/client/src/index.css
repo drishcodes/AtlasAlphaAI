@@ -1,0 +1,53 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: light;
+}
+
+.dark {
+  color-scheme: dark;
+}
+
+body {
+  margin: 0;
+  min-width: 320px;
+  background: #eef3f8;
+  color: #10151f;
+}
+
+.dark body {
+  background: #10151f;
+  color: #eef3f8;
+}
+
+@layer components {
+  .panel {
+    @apply border border-black/10 bg-white/80 shadow-glow backdrop-blur-xl dark:border-white/10 dark:bg-white/[0.06];
+  }
+
+  .metric-card {
+    @apply panel rounded-lg p-4 transition duration-200 hover:-translate-y-0.5;
+  }
+
+  .icon-button {
+    @apply inline-flex h-10 w-10 items-center justify-center rounded-lg border border-black/10 bg-white/80 text-ink transition hover:border-cobalt hover:text-cobalt dark:border-white/10 dark:bg-white/10 dark:text-white;
+  }
+
+  .primary-button {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg bg-ink px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-cobalt dark:bg-white dark:text-ink dark:hover:bg-mint;
+  }
+
+  .input {
+    @apply w-full rounded-lg border border-black/10 bg-white/90 px-4 py-3 text-sm outline-none transition placeholder:text-slate-400 focus:border-cobalt dark:border-white/10 dark:bg-white/10 dark:text-white;
+  }
+
+  .nav-link {
+    @apply flex items-center gap-3 rounded-lg px-3 py-2 text-sm text-slate-600 transition hover:bg-black/5 hover:text-ink dark:text-slate-300 dark:hover:bg-white/10 dark:hover:text-white;
+  }
+
+  .nav-link-active {
+    @apply bg-ink text-white dark:bg-white dark:text-ink;
+  }
+}
