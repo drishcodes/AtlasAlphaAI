@@ -15,6 +15,10 @@ export function createApp() {
   app.use(express.json({ limit: "1mb" }));
   app.use(morgan("combined"));
 
+  app.get("/", (req, res) => {
+    res.json({ message: "AI Investment Research Agent API is running" });
+  });
+
   app.get("/health", (req, res) => {
     res.json({ status: "ok", service: "ai-investment-research-agent", timestamp: new Date().toISOString() });
   });
