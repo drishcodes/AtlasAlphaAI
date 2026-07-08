@@ -16,7 +16,7 @@ export function disableFmp() {
 export const env = {
   nodeEnv: process.env.NODE_ENV || "development",
   port: Number(process.env.PORT || 8080),
-  clientUrl: process.env.CLIENT_URL || "http://localhost:5173",
+  clientUrl: (process.env.CLIENT_URL || "http://localhost:5173").replace(/\/$/, ""),
   mongoUri: process.env.MONGODB_URI || "",
   get openAiKey() {
     return openAiFailedGlobally ? "" : (process.env.OPENAI_API_KEY || "");
