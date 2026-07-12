@@ -402,12 +402,6 @@ async function recommendationNode(state) {
       if (isAuthError || isQuotaError) {
         disableOpenAi();
       }
-      reportMarkdown = `${reportMarkdown}
-
-## LLM Generation Notice
-The structured research workflow completed, but the configured LLM provider could not generate the narrative overlay.
-Provider error: ${error?.status || "unknown"} ${error?.name || "LLMError"}.
-The recommendation above was produced by the deterministic factor model fallback.`;
       errors = [...errors, { node: "Generate Final Recommendation", message: error.message }];
     }
   }

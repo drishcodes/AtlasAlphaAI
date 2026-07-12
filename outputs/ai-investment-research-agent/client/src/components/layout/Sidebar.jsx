@@ -5,7 +5,6 @@ import { useTheme } from "../../contexts/ThemeContext.jsx";
 const links = [
   ["/", "Home", FiHome],
   ["/research", "Research", FiSearch],
-  ["/watchlist", "Portfolio Watchlist", FiStar],
   ["/reports", "Saved Reports", FiBookmark],
   ["/compare", "Compare Companies", FiColumns],
   ["/settings", "Settings", FiSettings]

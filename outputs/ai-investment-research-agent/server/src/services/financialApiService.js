@@ -4,6 +4,9 @@ import { cached } from "./cacheService.js";
 import { withRetry } from "../utils/retry.js";
 import { demoAnalystRatings, demoFinancials, demoOwnership, demoPrice, demoProfile, demoRatios } from "./demoData.js";
 import { logger } from "../config/logger.js";
+import { ChatOpenAI } from "@langchain/openai";
+import { HumanMessage, SystemMessage } from "@langchain/core/messages";
+import { tavilySearch } from "./searchService.js";
 
 const http = axios.create({ timeout: 9000 });
 
@@ -104,6 +107,46 @@ async function resolveWithAlphaVantage(company) {
   };
 }
 
+function extractTickerFromSearch(results, company) {
+  for (const item of results) {
+    const text = item.content || "";
+    
+    const patterns = [
+      /traded under the ticker\s*(?:symbol\s*)?\s*["']?([A-Z0-9]+(?:\.[A-Z]+)?)["']?/i,
+      /stock symbol\s*(?:for [^.]{1,50})?\s*is\s*(?:["']?|[\$#])\b([A-Z0-9]+(?:\.[A-Z]+)?)\b/i,
+      /ticker symbol\s*(?:for [^.]{1,50})?\s*is\s*(?:["']?|[\$#])\b([A-Z0-9]+(?:\.[A-Z]+)?)\b/i,
+      /stock ticker\s*(?:for [^.]{1,50})?\s*is\s*(?:["']?|[\$#])\b([A-Z0-9]+(?:\.[A-Z]+)?)\b/i,
+      /ticker\s*(?:symbol)?\s*[:\-]?\s*["']?\b([A-Z0-9]+(?:\.[A-Z]+)?)\b/i,
+      /symbol\s*[:\-]?\s*["']?\b([A-Z0-9]+(?:\.[A-Z]+)?)\b/i,
+      /\b(NYSE|NASDAQ|NSE|BSE|Tadawul)\s*:\s*\b([A-Z0-9]+(?:\.[A-Z]+)?)\b/i,
+      /stock\s*symbol\s*[:\-]?\s*\b([A-Z0-9]+(?:\.[A-Z]+)?)\b/i
+    ];
+    
+    for (const pattern of patterns) {
+      const match = text.match(pattern);
+      if (match) {
+        const ticker = (match[2] || match[1]).toUpperCase();
+        if (ticker && ticker.length >= 1 && ticker.length <= 10 && !/^(USD|SAR|INR|CAD|EUR|GBP|INC|CORP|LTD|AND|FOR|BUY|SELL|STOCK|PRICE)$/.test(ticker)) {
+          return ticker;
+        }
+      }
+    }
+  }
+  
+  for (const item of results) {
+    const text = item.content || "";
+    const parenMatch = text.match(/\b[A-Za-z0-9\s,.]{1,50}\s*\(\b([A-Z0-9]+(?:\.[A-Z]+)?)\b\)/);
+    if (parenMatch) {
+      const ticker = parenMatch[1].toUpperCase();
+      if (ticker.length >= 1 && ticker.length <= 10 && !/^(USD|SAR|INR|CAD|EUR|GBP|INC|CORP|LTD|AND|FOR|BUY|SELL|STOCK|PRICE)$/.test(ticker)) {
+        return ticker;
+      }
+    }
+  }
+
+  return null;
+}
+
 export async function resolveCompany(company) {
   return cached(`resolve:${company}`, async () => {
     if (getFmpKey()) {
@@ -138,6 +181,33 @@ export async function resolveCompany(company) {
       logger.warn({ err: err.message }, "Alpha Vantage symbol search failed");
     }
 
+    if (env.tavilyKey) {
+      try {
+        const query = `${company} stock symbol ticker exchange`;
+        const results = await tavilySearch(query);
+        if (results && results.length > 0) {
+          const ticker = extractTickerFromSearch(results, company);
+          if (ticker) {
+            let finalTicker = ticker;
+            const textConcat = results.map(r => r.content).join(" ").toUpperCase();
+            if (textConcat.includes(`${ticker}.NS`)) {
+              finalTicker = `${ticker}.NS`;
+            } else if (textConcat.includes(`${ticker}.BO`)) {
+              finalTicker = `${ticker}.BO`;
+            }
+            return {
+              ticker: finalTicker,
+              name: company,
+              exchange: finalTicker.includes(".") ? finalTicker.split(".")[1] : "US",
+              provider: "Tavily Search Fallback"
+            };
+          }
+        }
+      } catch (err) {
+        logger.warn({ err: err.message }, "Tavily resolveCompany fallback failed");
+      }
+    }
+
     if (hasLiveDataKeys && !isKnownDemoCompany(company)) {
       throw publicCompanyNotFound(company);
     }
@@ -145,6 +215,75 @@ export async function resolveCompany(company) {
     const profile = demoProfile(company);
     return { ticker: profile.ticker, name: profile.name, exchange: profile.exchange, provider: "Demo" };
   });
+}
+
+function extractFromSearch(results, company, ticker) {
+  let sector = "";
+  let industry = "";
+  let description = "";
+  let country = "";
+
+  for (const item of results) {
+    const text = item.content || "";
+    
+    if (!sector) {
+      const sectorMatch = text.match(/Sector:\s*:?\s*([^\n\r]+)/i) || text.match(/Sector\s*-\s*([^\n\r]+)/i);
+      if (sectorMatch) {
+        sector = sectorMatch[1].trim().replace(/[#*`:]/g, "");
+      }
+    }
+    
+    if (!industry) {
+      const industryMatch = text.match(/Industry:\s*:?\s*([^\n\r]+)/i) || text.match(/Industry\s*-\s*([^\n\r]+)/i);
+      if (industryMatch) {
+        industry = industryMatch[1].trim().replace(/[#*`:]/g, "");
+      }
+    }
+
+    if (!country) {
+      const countryMatch = text.match(/Country:\s*([^\n\r]+)/i) || text.match(/Headquarters\s*([^\n\r]+)/i);
+      if (countryMatch) {
+        country = countryMatch[1].trim().replace(/[#*`:]/g, "");
+      }
+    }
+
+    if (!description) {
+      const descMatch = text.match(/Description\s*(?:\[\.\.\.\])?\s*([^\n\r]+(?:[\n\r]+[^\n\r]+){0,2})/i);
+      if (descMatch && descMatch[1].length > 50) {
+        description = descMatch[1].trim().replace(/[#*`]/g, "");
+      } else if (item.url?.includes("yahoo.com") || item.title?.includes("Profile") || item.title?.includes("Overview")) {
+        const paragraphs = text.split("\n").map(p => p.trim()).filter(p => p.length > 80 && !p.includes("Uploaded by") && !p.includes("Scribd"));
+        if (paragraphs.length > 0) {
+          description = paragraphs[0];
+        }
+      }
+    }
+  }
+
+  if (!description) {
+    for (const item of results) {
+      const text = item.content || "";
+      const paragraphs = text.split("\n").map(p => p.trim()).filter(p => p.length > 80 && !p.includes("Uploaded by") && !p.includes("Scribd"));
+      if (paragraphs.length > 0) {
+        description = paragraphs[0];
+        break;
+      }
+    }
+  }
+
+  if (!description) {
+    description = `${company} is a publicly traded company resolved to ticker ${ticker}. Detailed profile and statement data may use fallback estimates.`;
+  }
+
+  return {
+    ticker,
+    name: company,
+    exchange: ticker.includes(".") ? ticker.split(".")[1] : "US",
+    industry: industry || "Public Equity",
+    sector: sector || "Public Equity",
+    country: country || (ticker.endsWith(".NS") || ticker.endsWith(".BO") ? "India" : "US"),
+    description
+  };
 }
 
 export async function fetchCompanyProfile(company, ticker) {
@@ -162,6 +301,23 @@ export async function fetchCompanyProfile(company, ticker) {
       try {
         const profile = await getJson("https://finnhub.io/api/v1/stock/profile2", { symbol: ticker, token: env.finnhubKey });
         if (profile?.ticker) {
+          let description = `${profile.name || company} is a publicly traded company resolved through Finnhub. Detailed statement data may use fallback estimates when statement APIs are unavailable.`;
+          
+          if (env.tavilyKey) {
+            try {
+              const query = `${profile.name || company} company overview description industry sector`;
+              const results = await tavilySearch(query);
+              if (results && results.length > 0) {
+                const parsed = extractFromSearch(results, profile.name || company, profile.ticker);
+                if (parsed.description && !parsed.description.includes("was resolved to ticker")) {
+                  description = parsed.description;
+                }
+              }
+            } catch (searchErr) {
+              logger.warn({ err: searchErr.message }, "Tavily description enrichment failed");
+            }
+          }
+
           return {
             ticker: profile.ticker,
             name: profile.name || company,
@@ -170,7 +326,7 @@ export async function fetchCompanyProfile(company, ticker) {
             sector: profile.finnhubIndustry,
             country: profile.country,
             marketCapitalization: profile.marketCapitalization ? profile.marketCapitalization * 1000000 : undefined,
-            description: `${profile.name || company} is a publicly traded company resolved through Finnhub. Detailed statement data may use fallback estimates when statement APIs are unavailable.`
+            description
           };
         }
       } catch (err) {
@@ -180,6 +336,67 @@ export async function fetchCompanyProfile(company, ticker) {
 
     const demo = demoProfile(company);
     if (!hasLiveDataKeys || demo.ticker === ticker) return demo;
+
+    if (env.openAiKey) {
+      try {
+        const model = new ChatOpenAI({
+          model: env.openAiModel,
+          apiKey: env.openAiKey,
+          temperature: 0.1
+        });
+
+        const systemPrompt = `You are a financial analyst assistant. Your task is to generate a realistic and accurate company profile metadata object in JSON format for the given company and ticker.
+Respond ONLY with a valid JSON object matching the following structure:
+{
+  "ticker": "string",
+  "name": "string",
+  "exchange": "string",
+  "industry": "string",
+  "sector": "string",
+  "country": "string",
+  "marketCapitalization": number or null,
+  "description": "string (a detailed 2-4 sentence summary of the company's business model, products, and market position)"
+}`;
+
+        const response = await model.invoke([
+          new SystemMessage(systemPrompt),
+          new HumanMessage(`Generate the profile for:
+Company: ${company}
+Ticker: ${ticker}`)
+        ]);
+
+        const content = response.content.trim();
+        const jsonMatch = content.match(/^(?:```json\s*)?([\s\S]*?)(?:\s*```)?$/);
+        const jsonStr = jsonMatch ? jsonMatch[1].trim() : content;
+        const profile = JSON.parse(jsonStr);
+        if (profile.ticker && profile.description) {
+          return {
+            ticker: profile.ticker,
+            name: profile.name || company,
+            exchange: profile.exchange || "US",
+            industry: profile.industry || "Public Equity",
+            sector: profile.sector || "Public Equity",
+            country: profile.country || "US",
+            marketCapitalization: profile.marketCapitalization || undefined,
+            description: profile.description
+          };
+        }
+      } catch (err) {
+        logger.warn({ err: err.message }, "LLM company profile generation failed, trying Tavily fallback");
+      }
+    }
+
+    if (env.tavilyKey) {
+      try {
+        const query = `${company} company overview description industry sector`;
+        const results = await tavilySearch(query);
+        if (results && results.length > 0) {
+          return extractFromSearch(results, company, ticker);
+        }
+      } catch (err) {
+        logger.warn({ err: err.message }, "Tavily company profile generation failed, falling back to basic profile");
+      }
+    }
 
     return {
       ticker,
